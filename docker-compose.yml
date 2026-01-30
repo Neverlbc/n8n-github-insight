@@ -1,0 +1,30 @@
+version: '3.8'
+
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: always
+    ports:
+      - "5678:5678"
+    # 直接读取 .env 文件，防止变量丢失
+    env_file:
+      - .env
+    volumes:
+      - ./data:/home/node/.n8n
+    networks:
+      - n8n-network
+    # 强制指定容器运行用户为 node (1000)
+    user: "1000:1000"
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  n8n-network:
+    driver: bridge

@@ -1,0 +1,277 @@
+{
+    "name": "GitHub 每日热榜 (深潜分析版)",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "triggerAtHour": 9
+                        }
+                    ]
+                }
+            },
+            "id": "trigger",
+            "name": "Schedule Trigger",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                100,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "url": "https://github.com/trending",
+                "options": {
+                    "response": {
+                        "response": {
+                            "fullResponse": true
+                        }
+                    }
+                }
+            },
+            "id": "fetch-trending",
+            "name": "Fetch Trending",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                300,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const githubData = $('Fetch Trending').first().json;\nconst html = githubData.body || githubData.data || '';\n\nlet repos = [];\n// 匹配仓库全名 e.g. microsoft/vscode\nconst repoPattern = /href=\"\\/([a-zA-Z0-9][-a-zA-Z0-9]*\\/[a-zA-Z0-9][-a-zA-Z0-9._]*)\"[^>]*class=\"[^\"]*Link/gi;\nlet match;\nlet seen = new Set();\n\nwhile ((match = repoPattern.exec(html)) !== null && repos.length < 5) {\n  const fullName = match[1];\n  if (fullName.includes('/') && !seen.has(fullName)) {\n    seen.add(fullName);\n    repos.push({ repo_name: fullName });\n  }\n}\n\n// 必须返回数组供下一个节点循环执行\nreturn repos.map(r => ({ json: r }));"
+            },
+            "id": "extract-names",
+            "name": "Extract Top 5",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                500,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "url": "=https://api.github.com/repos/{{ $json.repo_name }}",
+                "options": {
+                    "allowUnauthorizedCerts": true
+                }
+            },
+            "id": "github-api",
+            "name": "GitHub API Detail",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                700,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// 将 5 个项目的 API 结果重新汇总成一条\nconst allItems = $input.all();\nconst summaryList = allItems.map((item, i) => {\n  const data = item.json;\n  return `${i+1}. ${data.full_name} | 官方简介: ${data.description || 'No description'}`;\n}).join('\\n');\n\nreturn [{ json: { repoList: summaryList } }];"
+            },
+            "id": "aggregate",
+            "name": "Aggregate Data",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                900,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.deepseek.com/chat/completions",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Authorization",
+                            "value": "Bearer sk-458381dd7c7544659224c6ec7d8a2c1d"
+                        },
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"你是一个 GitHub 项目专家。我会给你 5 个热门项目的英文官方简介，请你用【极其通俗、大白话】的中文总结每个项目的核心价值。\\n\\n要求：\\n1. 每行一个项目： 序号. 仓库名 | 中文大白话总结\\n2. 总结要直接告诉用户这个项目能解决什么痛苦，或者有什么神功\\n3. 绝对不要说‘未提供描述’，要根据名字和简介进行深度推测和归纳\\n4. 只输出列表，不要废话。\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify($json.repoList) }}\n    }\n  ],\n  \"temperature\": 0.6\n}",
+                "options": {}
+            },
+            "id": "ai-summarize",
+            "name": "AI Summarize",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1100,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal/",
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "{\"app_id\": \"cli_a9f6eeae18399cc9\", \"app_secret\": \"597SCkQp7M1xLRU1AZG092HvOMG4XNEJ\"}",
+                "options": {}
+            },
+            "id": "get-token",
+            "name": "Get Token",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1100,
+                150
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const analysis = $('AI Summarize').first().json.choices[0].message.content;\nconst token = $('Get Token').first().json.tenant_access_token;\n\nconst lines = analysis.split('\\n').filter(l => l.trim());\nlet elements = [];\n\nlines.forEach(line => {\n  const parts = line.split('|');\n  const titleInfo = parts[0] || '';\n  const desc = parts[1] || '';\n  \n  const repoMatch = titleInfo.match(/([a-zA-Z0-9][-a-zA-Z0-9]*\\/[a-zA-Z0-9][-a-zA-Z0-9._]*)/);\n  const repoName = repoMatch ? repoMatch[1] : '';\n  const url = `https://github.com/${repoName.trim()}`;\n\n  // 处理标题：将仓库名转为链接 e.g. \"1. openclaw/openclaw\" -> \"1. [openclaw/openclaw](url)\"\n  const linkedTitle = repoName ? titleInfo.replace(repoName, `[${repoName.trim()}](${url})`) : titleInfo;\n\n  elements.push({\n    tag: 'div',\n    text: { content: `**${linkedTitle.trim()}**`, tag: 'lark_md' }\n  });\n  elements.push({\n    tag: 'div',\n    text: { content: `　　📖 ${desc.trim()}`, tag: 'lark_md' }\n  });\n});\n\nconst card = {\n  header: { title: { content: '🚀 GitHub 每日深度分析', tag: 'plain_text' }, template: 'orange' },\n  elements: elements,\n  footer: { tag: 'note', elements: [{ tag: 'plain_text', content: `数据源：GitHub API | 分析：DeepSeek AI` }] }\n};\n\nreturn [{\n  json: {\n    token: token,\n    body: {\n      receive_id: 'oc_fb6d33b0e1b39e2c5b4dfa400a3dd4f7',\n      msg_type: 'interactive',\n      content: JSON.stringify(card)\n    }\n  }\n}];"
+            },
+            "id": "build-final-card",
+            "name": "Build Final Card",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1300,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Authorization",
+                            "value": "=Bearer {{ $json.token }}"
+                        },
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={{ JSON.stringify($json.body) }}",
+                "options": {}
+            },
+            "id": "last-send",
+            "name": "Last Send",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1500,
+                300
+            ]
+        }
+    ],
+    "connections": {
+        "Schedule Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Fetch Trending",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Fetch Trending": {
+            "main": [
+                [
+                    {
+                        "node": "Extract Top 5",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract Top 5": {
+            "main": [
+                [
+                    {
+                        "node": "GitHub API Detail",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "GitHub API Detail": {
+            "main": [
+                [
+                    {
+                        "node": "Aggregate Data",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Aggregate Data": {
+            "main": [
+                [
+                    {
+                        "node": "AI Summarize",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Get Token",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "AI Summarize": {
+            "main": [
+                [
+                    {
+                        "node": "Build Final Card",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Get Token": {
+            "main": [
+                [
+                    {
+                        "node": "Build Final Card",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Build Final Card": {
+            "main": [
+                [
+                    {
+                        "node": "Last Send",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "timezone": "Asia/Shanghai"
+    }
+}
